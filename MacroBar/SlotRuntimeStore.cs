@@ -56,7 +56,7 @@ public sealed unsafe class SlotRuntimeStore : IDisposable
         for (var b = 0; b < config.Bars.Count; b++)
         {
             var bar = config.Bars[b];
-            for (var i = 0; i < bar.Slots.Count; i++)
+            for (var i = 0; i < bar.SlotCount; i++)
             {
                 if (bar.GetContent(i) is not { } content)
                     continue;

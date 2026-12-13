@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Textures;
@@ -22,7 +23,16 @@ public sealed class BarWindow : Window
 
     private static readonly Vector4 HighlightColor = new(1f, 0.85f, 0.2f, 1f);
 
+    /// <summary>How long the click flash takes to fade out, in seconds.</summary>
+    private const double FlashDuration = 0.25;
+
+    /// <summary>Peak opacity of the white click flash.</summary>
+    private const float FlashMaxAlpha = 0.45f;
+
     private readonly Plugin plugin;
+
+    /// <summary>Slot index -> ImGui time the slot was last used. Drives the fade-out flash.</summary>
+    private readonly Dictionary<int, double> flashStart = new();
     private bool positionApplied;
     private int pushedStyleVars;
 
@@ -77,7 +87,7 @@ public sealed class BarWindow : Window
     public override void Draw()
     {
         this.positionApplied = true;
-        this.Bar.NormalizeSlots();
+        this.Bar.ClampGrid();
         this.TrackPosition();
         this.HandleWheelResize();
 
@@ -146,6 +156,7 @@ public sealed class BarWindow : Window
             state = null; // runtime not caught up yet (changed this frame)
 
         this.DrawSlotVisual(min, max, content, state);
+        this.DrawFlash(index, min, max);
 
         var drag = this.plugin.Drag;
         var gameContent = this.plugin.GameDrag.ActiveContent;
@@ -173,12 +184,37 @@ public sealed class BarWindow : Window
         }
 
         if (pressed && !drag.Active && !drag.ClickSuppressed && gameContent == null && content != null)
-            this.plugin.QueueExecute(this.Bar, index);
+            this.UseSlot(index);
 
         if (hovered && !anyDrag)
             this.DrawTooltip(content, state);
 
         this.DrawContextMenu(index, content);
+    }
+
+    /// <summary>Runs the slot on the next framework tick and starts its click flash.</summary>
+    private void UseSlot(int index)
+    {
+        this.plugin.QueueExecute(this.Bar, index);
+        this.flashStart[index] = ImGui.GetTime();
+    }
+
+    /// <summary>White overlay that fades out over <see cref="FlashDuration"/> after a slot is used. Purely per-frame, no timers.</summary>
+    private void DrawFlash(int index, Vector2 min, Vector2 max)
+    {
+        if (!this.flashStart.TryGetValue(index, out var start))
+            return;
+
+        var elapsed = ImGui.GetTime() - start;
+        if (elapsed < 0 || elapsed >= FlashDuration)
+        {
+            this.flashStart.Remove(index);
+            return;
+        }
+
+        var fade = 1f - (float)(elapsed / FlashDuration);
+        var alpha = FlashMaxAlpha * fade * fade; // ease out
+        ImGui.GetWindowDrawList().AddRectFilled(min, max, ImGui.GetColorU32(new Vector4(1f, 1f, 1f, alpha)), 4f);
     }
 
     private void DrawSlotVisual(Vector2 min, Vector2 max, SlotContent? content, SlotState? state)
@@ -320,7 +356,7 @@ public sealed class BarWindow : Window
             return;
 
         if (content != null && ImGui.MenuItem("Use"))
-            this.plugin.QueueExecute(this.Bar, index);
+            this.UseSlot(index);
 
         if (ImGui.BeginMenu("Assign Individual macro"))
         {

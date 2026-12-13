@@ -91,13 +91,13 @@ public sealed class DragController
 
     public void Assign(BarConfig bar, int index, SlotContent? content)
     {
-        if (index < 0 || index >= bar.Slots.Count)
+        if (index < 0 || index >= bar.SlotCount)
             return;
 
         if (bar.GetContent(index) == content)
             return;
 
-        bar.Slots[index] = content is { IsEmpty: false } c ? new SlotConfig(c) : null;
+        bar.SetContent(index, content);
         this.plugin.RequestSave();
     }
 

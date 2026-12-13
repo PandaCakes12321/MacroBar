@@ -40,7 +40,7 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (this.Configuration.Bars.Count == 0)
             this.Configuration.AddBar();
         foreach (var bar in this.Configuration.Bars)
-            bar.NormalizeSlots();
+            bar.ClampGrid();
 
         this.Macros = new MacroCache();
         this.Slots = new SlotRuntimeStore();

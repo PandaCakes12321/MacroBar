@@ -117,18 +117,22 @@ public sealed class ConfigWindow : Window
         changed |= ImGui.Checkbox("Show cooldown seconds", ref bar.ShowCooldownText);
 
         ImGui.SetNextItemWidth(200f);
-        if (ImGui.SliderInt("Rows", ref bar.Rows, 1, 12))
+        if (ImGui.SliderInt("Rows", ref bar.Rows, 1, BarConfig.MaxRows))
         {
-            bar.NormalizeSlots();
+            bar.ClampGrid();
             changed = true;
         }
 
         ImGui.SetNextItemWidth(200f);
-        if (ImGui.SliderInt("Columns", ref bar.Columns, 1, 24))
+        if (ImGui.SliderInt("Columns", ref bar.Columns, 1, BarConfig.MaxColumns))
         {
-            bar.NormalizeSlots();
+            bar.ClampGrid();
             changed = true;
         }
+
+        var hidden = bar.HiddenSlotCount;
+        if (hidden > 0)
+            ImGui.TextDisabled($"{hidden} slot(s) are hidden outside the grid; they come back when you add the row/column again.");
 
         ImGui.SetNextItemWidth(200f);
         changed |= ImGui.SliderFloat("Button size", ref bar.ButtonSize, 16f, 128f, "%.0f px");
@@ -144,13 +148,12 @@ public sealed class ConfigWindow : Window
 
         if (ImGui.Button("Clear all slots") && ImGui.GetIO().KeyCtrl)
         {
-            for (var i = 0; i < bar.Slots.Count; i++)
-                bar.Slots[i] = null;
+            bar.ClearAll();
             changed = true;
         }
 
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Hold Ctrl and click.");
+            ImGui.SetTooltip("Hold Ctrl and click. Also clears hidden slots.");
 
         ImGui.SameLine();
         if (ImGui.Button("Reset position"))

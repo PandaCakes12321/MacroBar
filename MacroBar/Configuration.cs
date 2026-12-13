@@ -48,7 +48,7 @@ public readonly record struct SlotContent(RaptureHotbarModule.HotbarSlotType Typ
     public override string ToString() => this.AsMacro() is { } m ? m.ToString() : $"{this.Type} #{this.Id}";
 }
 
-/// <summary>Serialized contents of a slot. A null slot in <see cref="BarConfig.Slots"/> means empty.</summary>
+/// <summary>Serialized contents of a slot (legacy v2 linear list entry).</summary>
 [Serializable]
 public sealed class SlotConfig
 {
@@ -69,9 +69,29 @@ public sealed class SlotConfig
     public SlotContent ToContent() => new((RaptureHotbarModule.HotbarSlotType)Type, Id);
 }
 
+/// <summary>
+/// One stored slot, addressed by its grid position. Cells outside the visible Rows x Columns
+/// are kept, so shrinking a bar only hides slots and growing it brings them back.
+/// </summary>
+[Serializable]
+public sealed class SlotCell
+{
+    public int Row;
+    public int Col;
+
+    /// <summary><see cref="RaptureHotbarModule.HotbarSlotType"/> stored as a number.</summary>
+    public int Type;
+    public uint Id;
+
+    public SlotContent ToContent() => new((RaptureHotbarModule.HotbarSlotType)Type, Id);
+}
+
 [Serializable]
 public sealed class BarConfig
 {
+    public const int MaxRows = 12;
+    public const int MaxColumns = 24;
+
     public int Id;
     public string Name = "Bar";
 
@@ -93,36 +113,132 @@ public sealed class BarConfig
     public float PosX;
     public float PosY;
 
-    public List<SlotConfig?> Slots = new();
+    /// <summary>Every stored slot, visible or hidden, by grid position.</summary>
+    public List<SlotCell> Cells = new();
 
+    /// <summary>Legacy (config v2): linear slot list laid out with the Columns of that time. Migrated into <see cref="Cells"/>.</summary>
+    public List<SlotConfig?>? Slots;
+
+    // Lookup built from Cells; private, so it is not serialized.
+    private Dictionary<(int Row, int Col), SlotCell>? cellLookup;
+
+    /// <summary>Number of visible slots (Rows x Columns). Visible slot index = row * Columns + col.</summary>
     public int SlotCount => Math.Max(1, Rows) * Math.Max(1, Columns);
+
+    /// <summary>Stored slots that are outside the visible grid right now.</summary>
+    public int HiddenSlotCount
+    {
+        get
+        {
+            var hidden = 0;
+            foreach (var cell in Cells)
+            {
+                if (cell.Row >= Rows || cell.Col >= Columns)
+                    hidden++;
+            }
+
+            return hidden;
+        }
+    }
 
     public SlotContent? GetContent(int index)
     {
-        if (index < 0 || index >= Slots.Count || Slots[index] is not { } slot)
+        if (!TryGetPosition(index, out var pos))
             return null;
 
-        var content = slot.ToContent();
+        if (!Lookup().TryGetValue(pos, out var cell))
+            return null;
+
+        var content = cell.ToContent();
         return content.IsEmpty ? null : content;
     }
 
-    /// <summary>Grows or shrinks <see cref="Slots"/> to Rows x Columns, keeping existing slots in order.</summary>
-    public void NormalizeSlots()
+    /// <summary>Sets (or clears, with null) the visible slot at <paramref name="index"/>.</summary>
+    public void SetContent(int index, SlotContent? content)
     {
-        Rows = Math.Clamp(Rows, 1, 12);
-        Columns = Math.Clamp(Columns, 1, 24);
-        var count = SlotCount;
-        while (Slots.Count < count)
-            Slots.Add(null);
-        if (Slots.Count > count)
-            Slots.RemoveRange(count, Slots.Count - count);
+        if (!TryGetPosition(index, out var pos))
+            return;
+
+        var lookup = Lookup();
+        if (lookup.TryGetValue(pos, out var existing))
+        {
+            Cells.Remove(existing);
+            lookup.Remove(pos);
+        }
+
+        if (content is not { IsEmpty: false } c)
+            return;
+
+        var cell = new SlotCell { Row = pos.Row, Col = pos.Col, Type = (int)c.Type, Id = c.Id };
+        Cells.Add(cell);
+        lookup[pos] = cell;
+    }
+
+    /// <summary>Clears every stored slot, including hidden ones.</summary>
+    public void ClearAll()
+    {
+        Cells.Clear();
+        cellLookup = null;
+    }
+
+    /// <summary>Clamps the grid size. Never removes stored slots; slots outside the grid are only hidden.</summary>
+    public void ClampGrid()
+    {
+        Rows = Math.Clamp(Rows, 1, MaxRows);
+        Columns = Math.Clamp(Columns, 1, MaxColumns);
+    }
+
+    /// <summary>Moves a v2 linear slot list into position-addressed cells.</summary>
+    public void MigrateLinearSlots()
+    {
+        if (Slots == null)
+            return;
+
+        var columns = Math.Clamp(Columns, 1, MaxColumns);
+        for (var i = 0; i < Slots.Count; i++)
+        {
+            if (Slots[i] is not { } slot)
+                continue;
+
+            var content = slot.ToContent();
+            if (content.IsEmpty)
+                continue;
+
+            Cells.RemoveAll(c => c.Row == i / columns && c.Col == i % columns);
+            Cells.Add(new SlotCell { Row = i / columns, Col = i % columns, Type = slot.Type, Id = slot.Id });
+        }
+
+        Slots = null;
+        cellLookup = null;
+    }
+
+    private bool TryGetPosition(int index, out (int Row, int Col) pos)
+    {
+        pos = default;
+        if (index < 0 || index >= SlotCount)
+            return false;
+
+        var columns = Math.Max(1, Columns);
+        pos = (index / columns, index % columns);
+        return true;
+    }
+
+    private Dictionary<(int Row, int Col), SlotCell> Lookup()
+    {
+        if (cellLookup != null)
+            return cellLookup;
+
+        cellLookup = new Dictionary<(int Row, int Col), SlotCell>();
+        foreach (var cell in Cells)
+            cellLookup[(cell.Row, cell.Col)] = cell; // last one wins if the file has duplicates
+        return cellLookup;
     }
 }
 
 [Serializable]
 public sealed class Configuration : IPluginConfiguration
 {
-    public const int CurrentVersion = 2;
+    public const int CurrentVersion = 3;
 
     public int Version { get; set; } = CurrentVersion;
 
@@ -145,7 +261,7 @@ public sealed class Configuration : IPluginConfiguration
             Id = NextBarId++,
         };
         bar.Name = $"Bar {bar.Id}";
-        bar.NormalizeSlots();
+        bar.ClampGrid();
         Bars.Add(bar);
         return bar;
     }
@@ -157,8 +273,18 @@ public sealed class Configuration : IPluginConfiguration
         {
             // v1 slots stored macro set/index in a different shape; they cannot be read as hotbar slots.
             foreach (var bar in Bars)
-                bar.Slots.Clear();
+                bar.Slots = null;
         }
+
+        if (Version < 3)
+        {
+            // v2 stored a linear list that was truncated when the grid shrank; v3 stores cells by row/column.
+            foreach (var bar in Bars)
+                bar.MigrateLinearSlots();
+        }
+
+        foreach (var bar in Bars)
+            bar.Slots = null;
 
         Version = CurrentVersion;
     }
