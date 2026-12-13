@@ -1,5 +1,6 @@
 using System;
 using FFXIVClientStructs.FFXIV.Client.Game;
+using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 using HotbarSlotType = FFXIVClientStructs.FFXIV.Client.UI.Misc.RaptureHotbarModule.HotbarSlotType;
@@ -112,16 +113,16 @@ public sealed unsafe class GameDragWatcher
         if (key != this.decodedKey)
         {
             this.decodedKey = key;
-            var source = FindSourceAddonName(stage, dragInterface, manager);
+            var (source, hotbarDragging, how) = FindSource(stage, dragInterface);
 
             this.LastSeenAny = true;
             this.LastType = key.Item1;
             this.LastInt1 = key.Item2;
             this.LastInt2 = key.Item3;
             this.LastReferenceIndex = key.Item4;
-            this.LastSource = source ?? string.Empty;
+            this.LastSource = source != null ? $"{source} ({how})" : string.Empty;
 
-            this.decoded = this.Decode(source, key.Item1, key.Item2, key.Item3, key.Item4);
+            this.decoded = this.Decode(source, hotbarDragging, key.Item1, key.Item2, key.Item3, key.Item4);
             this.LastDecoded = this.decoded.Content;
             this.LastDecodeNote = this.decoded.Note;
         }
@@ -159,15 +160,21 @@ public sealed unsafe class GameDragWatcher
             ? (DragDropType)((int)type - HotbarStyleTypeOffset)
             : type;
 
-    private DecodeResult Decode(string? source, DragDropType rawType, int int1, int int2, short refIndex)
+    private DecodeResult Decode(string? source, bool hotbarDragging, DragDropType rawType, int int1, int int2, short refIndex)
     {
         var src = source ?? string.Empty;
         var type = NormalizeDragType(rawType);
 
+        // A hotbar is only the source when that hotbar addon itself reports a drag in progress.
+        // Otherwise reading "hotbar slot Int1" copies an unrelated slot (Play Dead -> Sprint bug).
+        var isHotbarSource = StandardHotbarId(src) != null || IsCrossHotbarAddon(src);
+        if (isHotbarSource && !hotbarDragging)
+            src = string.Empty;
+
         // 1) Game hotbars: the slot itself says what it holds.
         if (StandardHotbarId(src) is { } hotbarId)
         {
-            foreach (var slotId in new[] { int1, (int)refIndex, int2 })
+            foreach (var slotId in new[] { int1, (int)refIndex })
             {
                 if (TryReadHotbarSlot(hotbarId, slotId) is { } content)
                     return new DecodeResult(content, hotbarId, slotId, $"hotbar {hotbarId} slot {slotId}");
@@ -314,24 +321,29 @@ public sealed unsafe class GameDragWatcher
            || source.StartsWith("RetainerCrystalGrid", StringComparison.Ordinal);
 
     /// <summary>
-    /// Finds the name of the game window the drag started in: walks the drag component's node up to
-    /// its root and matches it against every loaded addon's root node. Falls back to the visible addon
-    /// containing the drag start position.
+    /// Finds the game window the drag started in, without guessing:
+    ///  1. walk the drag component's node up its ParentNode chain and match an addon's root node;
+    ///  2. otherwise search every loaded addon's node lists (including nested components) for the node;
+    ///  3. otherwise, a game hotbar whose own DragDropInProgress flag is set.
+    /// Returns null when the source is not known; the caller then falls back to the drag type.
+    /// <c>hotbarDragging</c> is true only when the found addon is a game hotbar that reports a drag.
     /// </summary>
-    private static string? FindSourceAddonName(AtkStage* stage, AtkDragDropInterface* dragInterface, AtkDragDropManager* manager)
+    private static (string? Name, bool HotbarDragging, string How) FindSource(AtkStage* stage, AtkDragDropInterface* dragInterface)
     {
         var unitManager = stage->RaptureAtkUnitManager;
         if (unitManager == null)
-            return null;
+            return (null, false, "no unit manager");
 
         var loaded = &unitManager->AtkUnitManager.AllLoadedUnitsList;
 
-        var node = dragInterface->ComponentNode != null
+        var target = dragInterface->ComponentNode != null
             ? (AtkResNode*)dragInterface->ComponentNode
             : dragInterface->ActiveNode;
 
-        if (node != null)
+        if (target != null)
         {
+            // 1) Parent chain up to an addon root.
+            var node = target;
             for (var guard = 0; guard < 256 && node->ParentNode != null; guard++)
                 node = node->ParentNode;
 
@@ -339,30 +351,62 @@ public sealed unsafe class GameDragWatcher
             {
                 var unit = loaded->Entries[i].Value;
                 if (unit != null && unit->RootNode == node)
-                    return unit->NameString;
+                    return (unit->NameString, IsHotbarDragging(unit), "root");
+            }
+
+            // 2) Node lists, including nested components.
+            for (var i = 0; i < loaded->Count; i++)
+            {
+                var unit = loaded->Entries[i].Value;
+                if (unit != null && unit->IsVisible && ContainsNode(&unit->UldManager, target, 0))
+                    return (unit->NameString, IsHotbarDragging(unit), "nodes");
             }
         }
 
-        // Fallback: the visible addon that contains the point where the drag started.
-        float x = manager->DragStartX, y = manager->DragStartY;
+        // 3) A game hotbar that says it is the one dragging.
         for (var i = 0; i < loaded->Count; i++)
         {
             var unit = loaded->Entries[i].Value;
-            if (unit == null || !unit->IsVisible || unit->RootNode == null)
-                continue;
+            if (unit != null && IsHotbarDragging(unit))
+                return (unit->NameString, true, "hotbar flag");
+        }
 
-            var root = unit->RootNode;
-            var w = root->Width * root->ScaleX;
-            var h = root->Height * root->ScaleY;
-            if (x >= root->ScreenX && x < root->ScreenX + w && y >= root->ScreenY && y < root->ScreenY + h)
+        return (null, false, "not found");
+    }
+
+    private static bool IsHotbarDragging(AtkUnitBase* unit)
+    {
+        var name = unit->NameString;
+        if (StandardHotbarId(name) == null && !IsCrossHotbarAddon(name))
+            return false;
+
+        // Every game hotbar addon derives from AddonActionBarBase.
+        return ((AddonActionBarBase*)unit)->DragDropInProgress;
+    }
+
+    private static bool ContainsNode(AtkUldManager* uld, AtkResNode* target, int depth)
+    {
+        if (uld->NodeList == null)
+            return false;
+
+        for (var i = 0; i < uld->NodeListCount; i++)
+        {
+            var node = uld->NodeList[i];
+            if (node == null)
+                continue;
+            if (node == target)
+                return true;
+
+            // Component nodes have type ids >= 1000; search inside the component too.
+            if (depth < 6 && (ushort)node->Type >= 1000)
             {
-                var name = unit->NameString;
-                if (!name.StartsWith('_') || StandardHotbarId(name) != null || IsCrossHotbarAddon(name))
-                    return name;
+                var component = ((AtkComponentNode*)node)->Component;
+                if (component != null && ContainsNode(&component->UldManager, target, depth + 1))
+                    return true;
             }
         }
 
-        return null;
+        return false;
     }
 
     private static SlotContent? TryReadHotbarSlot(int hotbarId, int slotId)
