@@ -287,11 +287,18 @@ public sealed class ConfigWindow : Window
         }
 
         ImGui.Text($"Dragging now: {watcher.IsDragging}   Click-to-drop mode: {watcher.ReclickToDrop}");
+        ImGui.Text($"Source window: {(watcher.LastSource.Length > 0 ? watcher.LastSource : "(not found)")}");
         ImGui.Text($"Type: {watcher.LastType} ({(int)watcher.LastType})");
         ImGui.Text($"Payload Int1: {watcher.LastInt1}   Int2: {watcher.LastInt2}   RefIndex: {watcher.LastReferenceIndex}");
         ImGui.Text($"Decoded: {(watcher.LastDecoded is { } d ? d.ToString() : "(not accepted)")}");
         ImGui.TextDisabled($"How: {watcher.LastDecodeNote}");
-        ImGui.TextDisabled("If a drag is rejected or lands as the wrong thing, note these numbers.");
+
+        ImGui.Spacing();
+        ImGui.TextDisabled("If a drag is rejected or lands as the wrong thing, copy this line and paste it:");
+        var line = watcher.DebugLine;
+        ImGui.TextWrapped(line);
+        if (ImGui.Button("Copy debug line"))
+            ImGui.SetClipboardText(line);
     }
 
     private void SetAll(Action<BarConfig> action)

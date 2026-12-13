@@ -31,17 +31,18 @@ In the game's "click to pick up / click to drop" drag mode, click the slot to dr
 
 ImGui can't see game UI drags by itself, so the plugin watches the game's drag-and-drop manager (`AtkStage → AtkDragDropManager`) every framework tick:
 
-1. While `IsDragging` is set, it reads the drag type (`AtkDragDropInterface.DragDropType`) and the payload (`PayloadContainer.Int1/Int2`), and turns them into a hotbar slot type and id:
-   - **Hotbar drags** (`ActionBar_*` types): it reads the source hotbar slot (`GetSlotById`) and copies what's in it. This works for every slot type.
+1. While `IsDragging` is set, it reads the drag type (`AtkDragDropInterface.DragDropType`) and the payload (`PayloadContainer.Int1/Int2`, where Int2 is the action, emote or item id). It also finds the **game window the drag started in**, by walking the drag component's nodes up to the owning addon. The decision is based on that window, not on the drag-type label, because the labels for the hotbar-style drag types in FFXIVClientStructs aren't reliable:
+   - **Game hotbars** (`_ActionBar`, `_ActionBar01`–`09`, cross hotbars): it reads the source hotbar slot (`GetSlotById`) and copies what's in it.
    - **Macro window**: set and index, stored the way hotbars encode macros (Shared = 256 + index).
-   - **Inventory items**: it reads the item in that container slot (HQ = item id + 1,000,000).
-   - **Everything else** (Action, Emote, Mount, GearSet, ...): it maps the drag type to a hotbar slot type, takes the id from the payload, and keeps it only if the game returns an icon for it.
+   - **Inventory windows** (Inventory, Armoury Chest, retainer grids): it reads the item in that container slot (HQ = item id + 1,000,000). Items are accepted **only** from these windows. An id is never treated as an item by guesswork.
+   - **Actions & Traits, Emote, Mount/Minion guides, Gear Set list, ...**: the slot type comes from the window, and the id is Int2. It's kept only if the game returns an icon for it.
+   - **Unknown window**: only plain drag types such as Action, Emote or Mount are accepted, again only if the game returns an icon. Items and hotbar-style types are rejected.
 2. While you drag over a bar, the slot under the cursor is highlighted.
 3. When the game's drag ends with the cursor over a slot, the slot gets the decoded content. The game sees a drop on empty space.
 
 Dropping a game hotbar slot on empty space normally removes it from that hotbar. With **Keep the original when dragging from a game hotbar** on (the default), MacroBar puts it straight back into the game hotbar, so the drag copies instead of moving it.
 
-`/macrobar` → **Game drag** shows the raw type, Int1, Int2 and the decode result for the last game drag. If something is rejected or lands as the wrong thing, those numbers tell you what to fix in `GameDragWatcher.Decode`.
+`/macrobar` → **Game drag** shows the source window, raw type, Int1, Int2 and the decode result for the last game drag, plus a **Copy debug line** button. If something is rejected or lands as the wrong thing, paste that line. It tells you what to fix in `GameDragWatcher.Decode`.
 
 ## Commands
 

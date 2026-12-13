@@ -1,3 +1,4 @@
+using System;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 using FFXIVClientStructs.FFXIV.Component.GUI;
@@ -7,24 +8,25 @@ namespace MacroBar;
 
 /// <summary>
 /// Watches the game's own drag-and-drop state (AtkStage -> AtkDragDropManager) so anything dragged
-/// in the game UI - an action from Actions &amp; Traits, a macro from the Macro window, a slot from a
-/// game hotbar, an item, emote, mount... - can be dropped onto an ImGui bar slot.
+/// in the game UI - a skill from Actions &amp; Traits, an emote, a macro, a game hotbar slot, an
+/// inventory item, a mount... - can be dropped onto an ImGui bar slot.
 ///
-/// How it works:
-///  * Every framework tick we read <c>AtkDragDropManager.IsDragging</c>, the active
-///    <c>AtkDragDropInterface.DragDropType</c> and the payload (<c>PayloadContainer.Int1/Int2</c>).
-///  * The payload is decoded into a game hotbar slot (<see cref="SlotContent"/>). Dragging from a game
-///    hotbar is resolved by reading that hotbar slot. Everything else is mapped from the drag type to the
-///    hotbar slot type, and the decoded id is validated by asking the game for its icon.
-///  * Hold-and-drag: the game owns the mouse, so ImGui won't report hover. Bars test the raw mouse
-///    position against slot rectangles, and when the game drag ends (IsDragging true -> false) over a
-///    slot, that slot gets the content. The game itself sees a drop on "nothing".
-///  * Click-to-drop mode (game option): the click over a bar goes to ImGui, so the slot assigns the
-///    content and cancels the game drag.
+/// Decoding is driven by the window the drag started in (found by walking the drag component's
+/// node tree up to its addon), not by the <see cref="DragDropType"/> label alone: the labels of the
+/// hotbar-style drag types in FFXIVClientStructs are not reliable, and guessing from them put
+/// unrelated items on slots. Payload layout per FFXIVClientStructs: Int1 = index / InventoryType,
+/// Int2 = ActionId / EmoteId / ItemId / InventorySlotIndex / MacroIndex.
+///
+/// Rules:
+///  * Game hotbar source: read the hotbar slot itself (type comes from the slot, not the drag).
+///  * Inventory windows: item from InventoryManager (container Int1, slot Int2). Items are accepted
+///    ONLY from inventory windows; an id is never guessed to be an item.
+///  * Actions &amp; Traits, Emote, Macro, Mount/Minion guides, Gear Set list: slot type from the window,
+///    id = Int2, validated by asking the game for its icon.
+///  * Unknown window: plain (non hotbar-style, non item) drag types only, validated by icon. Otherwise rejected.
 /// </summary>
 public sealed unsafe class GameDragWatcher
 {
-    private const int HotbarCount = 18; // 10 standard + 8 cross hotbars
     private const int SlotsPerHotbar = 16;
 
     private readonly SlotRuntimeStore store;
@@ -51,8 +53,15 @@ public sealed unsafe class GameDragWatcher
     public int LastInt1 { get; private set; }
     public int LastInt2 { get; private set; }
     public short LastReferenceIndex { get; private set; }
+    public string LastSource { get; private set; } = string.Empty;
     public string LastDecodeNote { get; private set; } = string.Empty;
     public SlotContent? LastDecoded { get; private set; }
+
+    /// <summary>One copy-pasteable line describing the last game drag.</summary>
+    public string DebugLine =>
+        $"MacroBar drag: source={(this.LastSource.Length > 0 ? this.LastSource : "?")} type={this.LastType}({(int)this.LastType}) " +
+        $"int1={this.LastInt1} int2={this.LastInt2} ref={this.LastReferenceIndex} " +
+        $"decoded={(this.LastDecoded is { } d ? $"{d.Type}:{d.Id}" : "none")} note=\"{this.LastDecodeNote}\"";
 
     public readonly record struct DropInfo(SlotContent Content, int SourceHotbarId, int SourceSlotId)
     {
@@ -91,12 +100,6 @@ public sealed unsafe class GameDragWatcher
         var dragInterface = manager->DragDrop1;
         var key = (dragInterface->DragDropType, manager->PayloadContainer.Int1, manager->PayloadContainer.Int2, dragInterface->DragDropReferenceIndex);
 
-        this.LastSeenAny = true;
-        this.LastType = key.Item1;
-        this.LastInt1 = key.Item2;
-        this.LastInt2 = key.Item3;
-        this.LastReferenceIndex = key.Item4;
-
         if (!enabled)
         {
             this.ActiveContent = null;
@@ -108,7 +111,16 @@ public sealed unsafe class GameDragWatcher
         if (key != this.decodedKey)
         {
             this.decodedKey = key;
-            this.decoded = this.Decode(key.Item1, key.Item2, key.Item3, key.Item4);
+            var source = FindSourceAddonName(stage, dragInterface, manager);
+
+            this.LastSeenAny = true;
+            this.LastType = key.Item1;
+            this.LastInt1 = key.Item2;
+            this.LastInt2 = key.Item3;
+            this.LastReferenceIndex = key.Item4;
+            this.LastSource = source ?? string.Empty;
+
+            this.decoded = this.Decode(source, key.Item1, key.Item2, key.Item3, key.Item4);
             this.LastDecoded = this.decoded.Content;
             this.LastDecodeNote = this.decoded.Note;
         }
@@ -131,80 +143,214 @@ public sealed unsafe class GameDragWatcher
         this.decodedKey = default;
     }
 
-    private DecodeResult Decode(DragDropType type, int int1, int int2, short refIndex)
+    private DecodeResult Decode(string? source, DragDropType type, int int1, int int2, short refIndex)
     {
-        // 1) Dragged out of a game hotbar: read the hotbar slot itself.
-        if (IsHotbarDragType(type))
+        var src = source ?? string.Empty;
+
+        // 1) Game hotbars: the slot itself says what it holds.
+        if (StandardHotbarId(src) is { } hotbarId)
         {
-            var expected = MapHotbarDragType(type);
-            foreach (var (hotbarId, slotId) in new[] { (int1, int2), (int1, (int)refIndex), (int2, int1) })
+            foreach (var slotId in new[] { int1, (int)refIndex, int2 })
             {
-                if (this.TryReadHotbarSlot(hotbarId, slotId, expected) is { } content)
+                if (TryReadHotbarSlot(hotbarId, slotId) is { } content)
                     return new DecodeResult(content, hotbarId, slotId, $"hotbar {hotbarId} slot {slotId}");
             }
 
-            // Some hotbar drags may carry the command directly.
-            if (expected is { } direct && this.TryIds(direct, int2, int1) is { } directContent)
-                return new DecodeResult(directContent, -1, -1, "hotbar drag, direct id");
+            return new DecodeResult(null, -1, -1, $"hotbar {hotbarId}: source slot not found");
+        }
 
-            return new DecodeResult(null, -1, -1, "hotbar drag: could not resolve the source slot");
+        if (IsCrossHotbarAddon(src))
+        {
+            // Cross hotbar ids are 10..17; which one is in the payload is not known, so require
+            // a consistent (hotbar, slot) pair that holds something.
+            foreach (var (hb, slot) in new[] { (int2, int1), (int1, int2), (int2, (int)refIndex) })
+            {
+                if (hb is >= 10 and <= 17 && TryReadHotbarSlot(hb, slot) is { } content)
+                    return new DecodeResult(content, hb, slot, $"cross hotbar {hb} slot {slot}");
+            }
+
+            return new DecodeResult(null, -1, -1, "cross hotbar: source slot not found");
         }
 
         // 2) Macro window: Int1 = set (0 Individual / 1 Shared), Int2 = index.
-        if (type is DragDropType.Macro or DragDropType.Macro_Text)
+        if (src == "Macro")
         {
             if (int1 is 0 or 1 && int2 is >= 0 and < MacroCache.MacrosPerSet)
                 return new DecodeResult(SlotContent.FromMacro(new MacroRef((MacroSet)int1, int2)), -1, -1, "macro set/index");
-            if (int2 is >= 0 and < 256 + MacroCache.MacrosPerSet)
-                return new DecodeResult(new SlotContent(HotbarSlotType.Macro, (uint)int2), -1, -1, "macro hotbar id");
             return new DecodeResult(null, -1, -1, "macro: unrecognised payload");
         }
 
-        // 3) Items / crystals from an inventory: Int1 = container, Int2 = slot.
-        if (type is DragDropType.Item or DragDropType.Inventory_Item or DragDropType.Crystal or DragDropType.Inventory_Crystal)
+        // 3) Inventory windows: the only place items are accepted from.
+        if (IsInventoryAddon(src))
         {
-            var slotType = type is DragDropType.Crystal or DragDropType.Inventory_Crystal ? HotbarSlotType.Crystal : HotbarSlotType.Item;
             if (TryReadInventoryItem(int1, int2) is { } itemId)
             {
-                var content = new SlotContent(slotType, itemId);
+                var content = new SlotContent(HotbarSlotType.Item, itemId);
                 if (this.store.ProbeIcon(content) > 0)
                     return new DecodeResult(content, -1, -1, $"inventory {int1} slot {int2}");
             }
 
-            if (this.TryIds(slotType, int2, int1) is { } byId)
-                return new DecodeResult(byId, -1, -1, "item id");
-            return new DecodeResult(null, -1, -1, "item: unrecognised payload");
+            return new DecodeResult(null, -1, -1, $"inventory: no item at container {int1} slot {int2}");
         }
 
-        // 4) Everything else: drag type -> hotbar slot type, id from the payload, validated by icon.
-        if (MapSourceDragType(type) is { } mapped)
+        // 4) Known source windows: type from the window, id = Int2.
+        if (SourceWindowTypes(src, type) is { } candidates)
         {
-            if (this.TryIds(mapped, int2, int1, refIndex) is { } content)
-                return new DecodeResult(content, -1, -1, $"{mapped} id");
-            return new DecodeResult(null, -1, -1, $"{mapped}: no id in payload had an icon");
+            foreach (var slotType in candidates)
+            {
+                var content = new SlotContent(slotType, (uint)Math.Max(0, int2));
+                if (int2 >= 0 && this.store.ProbeIcon(content) > 0)
+                    return new DecodeResult(content, -1, -1, $"{src}: {slotType} {int2}");
+            }
+
+            return new DecodeResult(null, -1, -1, $"{src}: id {int2} has no icon as {string.Join("/", candidates)}");
         }
 
-        return new DecodeResult(null, -1, -1, "drag type not supported on bars");
+        // 5) Unknown window: only plain drag types whose label is trusted, never items, never hotbar-style types.
+        if (src.Length == 0 && type == DragDropType.Macro && int1 is 0 or 1 && int2 is >= 0 and < MacroCache.MacrosPerSet)
+            return new DecodeResult(SlotContent.FromMacro(new MacroRef((MacroSet)int1, int2)), -1, -1, "macro set/index (from drag type)");
+
+        if (MapPlainDragType(type) is { } mapped)
+        {
+            var content = new SlotContent(mapped, (uint)Math.Max(0, int2));
+            if (int2 >= 0 && this.store.ProbeIcon(content) > 0)
+                return new DecodeResult(content, -1, -1, $"{(src.Length > 0 ? src : "unknown window")}: {mapped} {int2} (from drag type)");
+        }
+
+        return new DecodeResult(null, -1, -1, $"not accepted from {(src.Length > 0 ? src : "unknown window")}");
     }
 
-    private SlotContent? TryIds(HotbarSlotType type, params int[] candidates)
+    /// <summary>Slot types a known source window can produce, most likely first. Null if the window is not known.</summary>
+    private static HotbarSlotType[]? SourceWindowTypes(string source, DragDropType type)
     {
-        foreach (var id in candidates)
+        if (source.StartsWith("ActionMenu", StringComparison.Ordinal))
         {
-            if (id < 0)
+            // Actions & Traits: job/role actions, general actions, pet actions...
+            return type switch
+            {
+                DragDropType.GeneralAction => [HotbarSlotType.GeneralAction, HotbarSlotType.Action],
+                DragDropType.PetAction => [HotbarSlotType.PetAction, HotbarSlotType.Action],
+                DragDropType.BuddyAction => [HotbarSlotType.BuddyAction, HotbarSlotType.Action],
+                DragDropType.CraftingAction => [HotbarSlotType.CraftAction, HotbarSlotType.Action],
+                DragDropType.MainCommand => [HotbarSlotType.MainCommand],
+                DragDropType.ExtraCommand => [HotbarSlotType.ExtraCommand],
+                _ => [HotbarSlotType.Action],
+            };
+        }
+
+        return source switch
+        {
+            "Emote" => [HotbarSlotType.Emote],
+            "MountNoteBook" => [HotbarSlotType.Mount],
+            "MinionNoteBook" => [HotbarSlotType.Companion],
+            "GearSetList" => [HotbarSlotType.GearSet],
+            "OrnamentNoteBook" => [HotbarSlotType.Ornament],
+            "AOZNotebook" => [HotbarSlotType.Action],
+            "McGuffin" => [HotbarSlotType.McGuffin],
+            "PerformanceMode" or "PerformanceModeWide" => [HotbarSlotType.PerformanceInstrument],
+            "_MainCommand" => [HotbarSlotType.MainCommand],
+            _ => null,
+        };
+    }
+
+    /// <summary>Drag types from the plain (non hotbar-style) block, whose labels match what is dragged. Items excluded on purpose.</summary>
+    private static HotbarSlotType? MapPlainDragType(DragDropType type) => type switch
+    {
+        DragDropType.Action => HotbarSlotType.Action,
+        DragDropType.Emote => HotbarSlotType.Emote,
+        DragDropType.GeneralAction => HotbarSlotType.GeneralAction,
+        DragDropType.MainCommand => HotbarSlotType.MainCommand,
+        DragDropType.GearSet => HotbarSlotType.GearSet,
+        DragDropType.Companion => HotbarSlotType.Companion,
+        DragDropType.Mount => HotbarSlotType.Mount,
+        DragDropType.PetAction => HotbarSlotType.PetAction,
+        DragDropType.BuddyAction => HotbarSlotType.BuddyAction,
+        DragDropType.CraftingAction => HotbarSlotType.CraftAction,
+        DragDropType.FieldMarker => HotbarSlotType.FieldMarker,
+        DragDropType.Marker => HotbarSlotType.Marker,
+        DragDropType.ExtraCommand => HotbarSlotType.ExtraCommand,
+        DragDropType.Ornament => HotbarSlotType.Ornament,
+        DragDropType.McGuffin => HotbarSlotType.McGuffin,
+        DragDropType.Glasses => HotbarSlotType.Glasses,
+        _ => null,
+    };
+
+    /// <summary>"_ActionBar" = hotbar 0, "_ActionBar01".."_ActionBar09" = hotbars 1..9.</summary>
+    private static int? StandardHotbarId(string source)
+    {
+        if (source == "_ActionBar")
+            return 0;
+        if (source.Length == "_ActionBar01".Length && source.StartsWith("_ActionBar", StringComparison.Ordinal)
+            && int.TryParse(source.AsSpan("_ActionBar".Length), out var n) && n is >= 1 and <= 9)
+            return n;
+        return null;
+    }
+
+    private static bool IsCrossHotbarAddon(string source)
+        => source.StartsWith("_ActionCross", StringComparison.Ordinal)
+           || source.StartsWith("_ActionDoubleCross", StringComparison.Ordinal);
+
+    private static bool IsInventoryAddon(string source)
+        => source.StartsWith("Inventory", StringComparison.Ordinal)
+           || source.StartsWith("ArmouryBoard", StringComparison.Ordinal)
+           || source.StartsWith("RetainerGrid", StringComparison.Ordinal)
+           || source.StartsWith("RetainerCrystalGrid", StringComparison.Ordinal);
+
+    /// <summary>
+    /// Finds the name of the game window the drag started in: walks the drag component's node up to
+    /// its root and matches it against every loaded addon's root node. Falls back to the visible addon
+    /// containing the drag start position.
+    /// </summary>
+    private static string? FindSourceAddonName(AtkStage* stage, AtkDragDropInterface* dragInterface, AtkDragDropManager* manager)
+    {
+        var unitManager = stage->RaptureAtkUnitManager;
+        if (unitManager == null)
+            return null;
+
+        var loaded = &unitManager->AtkUnitManager.AllLoadedUnitsList;
+
+        var node = dragInterface->ComponentNode != null
+            ? (AtkResNode*)dragInterface->ComponentNode
+            : dragInterface->ActiveNode;
+
+        if (node != null)
+        {
+            for (var guard = 0; guard < 256 && node->ParentNode != null; guard++)
+                node = node->ParentNode;
+
+            for (var i = 0; i < loaded->Count; i++)
+            {
+                var unit = loaded->Entries[i].Value;
+                if (unit != null && unit->RootNode == node)
+                    return unit->NameString;
+            }
+        }
+
+        // Fallback: the visible addon that contains the point where the drag started.
+        float x = manager->DragStartX, y = manager->DragStartY;
+        for (var i = 0; i < loaded->Count; i++)
+        {
+            var unit = loaded->Entries[i].Value;
+            if (unit == null || !unit->IsVisible || unit->RootNode == null)
                 continue;
 
-            var content = new SlotContent(type, (uint)id);
-            if (this.store.ProbeIcon(content) > 0)
-                return content;
+            var root = unit->RootNode;
+            var w = root->Width * root->ScaleX;
+            var h = root->Height * root->ScaleY;
+            if (x >= root->ScreenX && x < root->ScreenX + w && y >= root->ScreenY && y < root->ScreenY + h)
+            {
+                var name = unit->NameString;
+                if (!name.StartsWith('_') || StandardHotbarId(name) != null || IsCrossHotbarAddon(name))
+                    return name;
+            }
         }
 
         return null;
     }
 
-    private SlotContent? TryReadHotbarSlot(int hotbarId, int slotId, HotbarSlotType? expected)
+    private static SlotContent? TryReadHotbarSlot(int hotbarId, int slotId)
     {
-        if (hotbarId is < 0 or >= HotbarCount || slotId is < 0 or >= SlotsPerHotbar)
+        if (hotbarId < 0 || slotId is < 0 or >= SlotsPerHotbar)
             return null;
 
         var module = RaptureHotbarModule.Instance();
@@ -213,9 +359,6 @@ public sealed unsafe class GameDragWatcher
 
         var slot = module->GetSlotById((uint)hotbarId, (uint)slotId);
         if (slot == null || slot->CommandType == HotbarSlotType.Empty)
-            return null;
-
-        if (expected is { } want && !TypesCompatible(want, slot->CommandType))
             return null;
 
         return new SlotContent(slot->CommandType, slot->CommandId);
@@ -236,69 +379,4 @@ public sealed unsafe class GameDragWatcher
 
         return item->ItemId + (item->IsHighQuality() ? 1_000_000u : 0u);
     }
-
-    private static bool TypesCompatible(HotbarSlotType expected, HotbarSlotType actual)
-        => expected == actual
-           || (expected == HotbarSlotType.Item && actual is HotbarSlotType.InventoryItem or HotbarSlotType.Crystal or HotbarSlotType.KeyItem)
-           || (expected == HotbarSlotType.Action && actual is HotbarSlotType.PvPCombo or HotbarSlotType.PhantomAction);
-
-    private static bool IsHotbarDragType(DragDropType type)
-        => (int)type is >= (int)DragDropType.ActionBar_Macro and <= (int)DragDropType.Unknown80;
-
-    private static HotbarSlotType? MapHotbarDragType(DragDropType type) => type switch
-    {
-        DragDropType.ActionBar_Macro => HotbarSlotType.Macro,
-        DragDropType.ActionBar_Action => HotbarSlotType.Action,
-        DragDropType.ActionBar_Emote => HotbarSlotType.Emote,
-        DragDropType.ActionBar_Item => HotbarSlotType.Item,
-        DragDropType.ActionBar_EventItem => HotbarSlotType.EventItem,
-        DragDropType.ActionBar_Marker => HotbarSlotType.Marker,
-        DragDropType.ActionBar_CraftingAction => HotbarSlotType.CraftAction,
-        DragDropType.ActionBar_GeneralAction => HotbarSlotType.GeneralAction,
-        DragDropType.ActionBar_BuddyAction => HotbarSlotType.BuddyAction,
-        DragDropType.ActionBar_MainCommand => HotbarSlotType.MainCommand,
-        DragDropType.ActionBar_Companion => HotbarSlotType.Companion,
-        DragDropType.ActionBar_GearSet => HotbarSlotType.GearSet,
-        DragDropType.ActionBar_PetAction => HotbarSlotType.PetAction,
-        DragDropType.ActionBar_Mount => HotbarSlotType.Mount,
-        DragDropType.ActionBar_FieldMarker => HotbarSlotType.FieldMarker,
-        DragDropType.ActionBar_Recipe => HotbarSlotType.Recipe,
-        DragDropType.ActionBar_ExtraCommand => HotbarSlotType.ExtraCommand,
-        DragDropType.ActionBar_QuickChat => HotbarSlotType.PvPQuickChat,
-        DragDropType.ActionBar_BgcArmyAction => HotbarSlotType.BgcArmyAction,
-        DragDropType.ActionBar_Perform => HotbarSlotType.PerformanceInstrument,
-        DragDropType.ActionBar_McGuffin => HotbarSlotType.McGuffin,
-        DragDropType.ActionBar_Ornament => HotbarSlotType.Ornament,
-        DragDropType.ActionBar_Glasses => HotbarSlotType.Glasses,
-        DragDropType.ActionBar_QuickPanel => HotbarSlotType.QuickPanel,
-        _ => null, // unknown hotbar drag: accept whatever the hotbar slot holds
-    };
-
-    private static HotbarSlotType? MapSourceDragType(DragDropType type) => type switch
-    {
-        DragDropType.Action => HotbarSlotType.Action,
-        DragDropType.AOZNotebook_Action => HotbarSlotType.Action,
-        DragDropType.Emote => HotbarSlotType.Emote,
-        DragDropType.EventItem => HotbarSlotType.EventItem,
-        DragDropType.Marker => HotbarSlotType.Marker,
-        DragDropType.CraftingAction => HotbarSlotType.CraftAction,
-        DragDropType.GeneralAction => HotbarSlotType.GeneralAction,
-        DragDropType.BuddyAction => HotbarSlotType.BuddyAction,
-        DragDropType.MainCommand => HotbarSlotType.MainCommand,
-        DragDropType.GearSet => HotbarSlotType.GearSet,
-        DragDropType.Companion => HotbarSlotType.Companion,
-        DragDropType.PetAction => HotbarSlotType.PetAction,
-        DragDropType.Mount => HotbarSlotType.Mount,
-        DragDropType.FieldMarker => HotbarSlotType.FieldMarker,
-        DragDropType.Recipe => HotbarSlotType.Recipe,
-        DragDropType.ExtraCommand => HotbarSlotType.ExtraCommand,
-        DragDropType.QuickChat => HotbarSlotType.PvPQuickChat,
-        DragDropType.BgcArmyAction => HotbarSlotType.BgcArmyAction,
-        DragDropType.Perform => HotbarSlotType.PerformanceInstrument,
-        DragDropType.McGuffin => HotbarSlotType.McGuffin,
-        DragDropType.Ornament => HotbarSlotType.Ornament,
-        DragDropType.Glasses => HotbarSlotType.Glasses,
-        DragDropType.QuickPanel => HotbarSlotType.QuickPanel,
-        _ => null,
-    };
 }
