@@ -1,0 +1,9 @@
+{
+  "Author": "Teffers",
+  "Name": "MacroBar",
+  "Punchline": "Bartender-style free-floating bars for skills, macros and more.",
+  "Description": "Bartender-style action bars. Drag skills, macros, items, emotes or anything else a hotbar can hold straight from the game's Actions & Traits window, Macro window, inventory or existing hotbars onto any slot (or use the built-in macro picker). Slots show the game's own icons, cooldowns, charges, range and usable state, and click just like a hotbar slot. Rearrange by dragging between slots, drag off a bar to clear. Each bar has its own rows, columns, button size, padding, opacity and lock settings. Your real hotbars are never changed.\n\nCommands: /macrobar (settings), /macrobar lock, /macrobar toggle",
+  "Tags": [ "macro", "hotbar", "ui", "bars", "actions" ],
+  "CategoryTags": [ "ui" ],
+  "RepoUrl": "https://github.com/PandaCakes12321/MacroBar"
+}

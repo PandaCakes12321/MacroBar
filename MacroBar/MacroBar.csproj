@@ -1,0 +1,20 @@
+<Project Sdk="Dalamud.NET.Sdk/15.0.0">
+
+  <PropertyGroup>
+    <Version>0.1.0.0</Version>
+    <Description>Bartender-style free-floating bars for skills, macros and more.</Description>
+    <PackageProjectUrl>https://github.com/PandaCakes12321/MacroBar</PackageProjectUrl>
+    <PackageLicenseExpression>AGPL-3.0-or-later</PackageLicenseExpression>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>MacroBar</RootNamespace>
+    <AssemblyName>MacroBar</AssemblyName>
+    <!-- Fixed output folder so the dev plugin path is always bin\Debug or bin\Release. -->
+    <OutputPath>bin\$(Configuration)\</OutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Plugin manifest; DalamudPackager merges this with the build output. -->
+    <None Include="MacroBar.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>
