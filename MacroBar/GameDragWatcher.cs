@@ -59,7 +59,8 @@ public sealed unsafe class GameDragWatcher
 
     /// <summary>One copy-pasteable line describing the last game drag.</summary>
     public string DebugLine =>
-        $"MacroBar drag: source={(this.LastSource.Length > 0 ? this.LastSource : "?")} type={this.LastType}({(int)this.LastType}) " +
+        $"MacroBar {typeof(GameDragWatcher).Assembly.GetName().Version} drag: source={(this.LastSource.Length > 0 ? this.LastSource : "?")} " +
+        $"type={(int)this.LastType} (as general: {NormalizeDragType(this.LastType)}) " +
         $"int1={this.LastInt1} int2={this.LastInt2} ref={this.LastReferenceIndex} " +
         $"decoded={(this.LastDecoded is { } d ? $"{d.Type}:{d.Id}" : "none")} note=\"{this.LastDecodeNote}\"";
 
@@ -143,9 +144,25 @@ public sealed unsafe class GameDragWatcher
         this.decodedKey = default;
     }
 
-    private DecodeResult Decode(string? source, DragDropType type, int int1, int int2, short refIndex)
+    /// <summary>
+    /// The hotbar-style drag types (FFXIVClientStructs' "ActionBar_*" group, 46..81) are the general
+    /// drag type + 41. Most of the ActionBar_* labels in FFXIVClientStructs do not follow this:
+    /// confirmed in game, an Emote-window drag of "Play Dead" (Emote row 143) arrives as 49
+    /// (labelled ActionBar_Item) = Emote (8) + 41, and PR #1962 notes Action uses 48 = Action (7) + 41.
+    /// Int1 for these drags is a list index, not a kind.
+    /// </summary>
+    private const int HotbarStyleTypeOffset = 41;
+
+    /// <summary>Maps a hotbar-style drag type back to the general drag type it stands for.</summary>
+    private static DragDropType NormalizeDragType(DragDropType type)
+        => (int)type is >= (int)DragDropType.ActionBar_Macro and <= 81
+            ? (DragDropType)((int)type - HotbarStyleTypeOffset)
+            : type;
+
+    private DecodeResult Decode(string? source, DragDropType rawType, int int1, int int2, short refIndex)
     {
         var src = source ?? string.Empty;
+        var type = NormalizeDragType(rawType);
 
         // 1) Game hotbars: the slot itself says what it holds.
         if (StandardHotbarId(src) is { } hotbarId)
