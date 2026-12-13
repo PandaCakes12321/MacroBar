@@ -165,36 +165,20 @@ public sealed unsafe class GameDragWatcher
         var src = source ?? string.Empty;
         var type = NormalizeDragType(rawType);
 
-        // A hotbar is only the source when that hotbar addon itself reports a drag in progress.
-        // Otherwise reading "hotbar slot Int1" copies an unrelated slot (Play Dead -> Sprint bug).
+        // A hotbar is only the source when it was identified for certain (node tree, or its own
+        // DragDropInProgress flag). Otherwise decode by drag type.
         var isHotbarSource = StandardHotbarId(src) != null || IsCrossHotbarAddon(src);
         if (isHotbarSource && !hotbarDragging)
             src = string.Empty;
 
-        // 1) Game hotbars: the slot itself says what it holds.
+        // 1) Game hotbars. Confirmed in game (Play Dead on _ActionBar04): RefIndex is the slot
+        //    index (3), Int1 is not (4 = the neighbouring slot, which held Sprint), and the drag's
+        //    own type (-41) and Int2 already describe the content (Emote 143).
         if (StandardHotbarId(src) is { } hotbarId)
-        {
-            foreach (var slotId in new[] { int1, (int)refIndex })
-            {
-                if (TryReadHotbarSlot(hotbarId, slotId) is { } content)
-                    return new DecodeResult(content, hotbarId, slotId, $"hotbar {hotbarId} slot {slotId}");
-            }
-
-            return new DecodeResult(null, -1, -1, $"hotbar {hotbarId}: source slot not found");
-        }
+            return this.ResolveHotbarDrag(src, [hotbarId], type, int2, refIndex);
 
         if (IsCrossHotbarAddon(src))
-        {
-            // Cross hotbar ids are 10..17; which one is in the payload is not known, so require
-            // a consistent (hotbar, slot) pair that holds something.
-            foreach (var (hb, slot) in new[] { (int2, int1), (int1, int2), (int2, (int)refIndex) })
-            {
-                if (hb is >= 10 and <= 17 && TryReadHotbarSlot(hb, slot) is { } content)
-                    return new DecodeResult(content, hb, slot, $"cross hotbar {hb} slot {slot}");
-            }
-
-            return new DecodeResult(null, -1, -1, "cross hotbar: source slot not found");
-        }
+            return this.ResolveHotbarDrag(src, [10, 11, 12, 13, 14, 15, 16, 17], type, int2, refIndex);
 
         // 2) Macro window: Int1 = set (0 Individual / 1 Shared), Int2 = index.
         if (src == "Macro")
@@ -243,6 +227,72 @@ public sealed unsafe class GameDragWatcher
 
         return new DecodeResult(null, -1, -1, $"not accepted from {(src.Length > 0 ? src : "unknown window")}");
     }
+
+    /// <summary>
+    /// Hotbar drag: read the slot at (hotbar, RefIndex) and only accept it when it agrees with what the
+    /// drag itself says (normalized type -> slot type, Int2 -> id). A mismatched slot is never placed:
+    /// if the drag's own type/id is a plain action/emote/etc. with a valid icon, that is used instead
+    /// (without restoring anything to the game hotbar); otherwise the drag is rejected.
+    /// </summary>
+    private DecodeResult ResolveHotbarDrag(string source, int[] hotbarIds, DragDropType type, int int2, short refIndex)
+    {
+        var expectedType = ExpectedSlotTypeForHotbarDrag(type);
+        var slotId = (int)refIndex;
+
+        foreach (var hotbarId in hotbarIds)
+        {
+            if (TryReadHotbarSlot(hotbarId, slotId) is not { } slot)
+                continue;
+
+            if (SlotAgreesWithDrag(slot, expectedType, int2))
+                return new DecodeResult(slot, hotbarId, slotId, $"{source}: hotbar {hotbarId} slot {slotId} = {slot.Type}:{slot.Id}");
+        }
+
+        // The slot did not confirm the drag. Trust the drag's own type + id if it is a plain kind.
+        if (MapPlainDragType(type) is { } plain && int2 > 0)
+        {
+            var content = new SlotContent(plain, (uint)int2);
+            if (this.store.ProbeIcon(content) > 0)
+                return new DecodeResult(content, -1, -1, $"{source}: slot {slotId} did not match, used drag {plain}:{int2}");
+        }
+
+        return new DecodeResult(null, -1, -1, $"{source}: slot {slotId} does not match drag {type}:{int2}, rejected");
+    }
+
+    /// <summary>The hotbar slot type a (normalized) hotbar drag type stands for, if known.</summary>
+    private static HotbarSlotType? ExpectedSlotTypeForHotbarDrag(DragDropType type) => type switch
+    {
+        DragDropType.Macro => HotbarSlotType.Macro,
+        DragDropType.Item => HotbarSlotType.Item,
+        DragDropType.Crystal => HotbarSlotType.Crystal,
+        _ => MapPlainDragType(type),
+    };
+
+    private static bool SlotAgreesWithDrag(SlotContent slot, HotbarSlotType? expectedType, int int2)
+    {
+        if (expectedType is not { } want)
+        {
+            // Unknown kind: require at least the id to match.
+            return int2 > 0 && slot.Id == (uint)int2;
+        }
+
+        if (!TypesCompatible(want, slot.Type))
+            return false;
+
+        // Macros and items use their own id encodings on hotbars (Shared macro +256, HQ item +1,000,000),
+        // so only check the id for kinds where Int2 is the plain row id.
+        return want switch
+        {
+            HotbarSlotType.Macro => true,
+            HotbarSlotType.Item or HotbarSlotType.Crystal => int2 <= 0 || slot.Id % 1_000_000 == (uint)int2,
+            _ => slot.Id == (uint)int2,
+        };
+    }
+
+    private static bool TypesCompatible(HotbarSlotType expected, HotbarSlotType actual)
+        => expected == actual
+           || (expected == HotbarSlotType.Item && actual is HotbarSlotType.InventoryItem or HotbarSlotType.KeyItem)
+           || (expected == HotbarSlotType.Action && actual is HotbarSlotType.PvPCombo or HotbarSlotType.PhantomAction);
 
     /// <summary>Slot types a known source window can produce, most likely first. Null if the window is not known.</summary>
     private static HotbarSlotType[]? SourceWindowTypes(string source, DragDropType type)
@@ -351,7 +401,7 @@ public sealed unsafe class GameDragWatcher
             {
                 var unit = loaded->Entries[i].Value;
                 if (unit != null && unit->RootNode == node)
-                    return (unit->NameString, IsHotbarDragging(unit), "root");
+                    return (unit->NameString, IsHotbarAddon(unit), "root");
             }
 
             // 2) Node lists, including nested components.
@@ -359,7 +409,7 @@ public sealed unsafe class GameDragWatcher
             {
                 var unit = loaded->Entries[i].Value;
                 if (unit != null && unit->IsVisible && ContainsNode(&unit->UldManager, target, 0))
-                    return (unit->NameString, IsHotbarDragging(unit), "nodes");
+                    return (unit->NameString, IsHotbarAddon(unit), "nodes");
             }
         }
 
@@ -374,10 +424,15 @@ public sealed unsafe class GameDragWatcher
         return (null, false, "not found");
     }
 
-    private static bool IsHotbarDragging(AtkUnitBase* unit)
+    private static bool IsHotbarAddon(AtkUnitBase* unit)
     {
         var name = unit->NameString;
-        if (StandardHotbarId(name) == null && !IsCrossHotbarAddon(name))
+        return StandardHotbarId(name) != null || IsCrossHotbarAddon(name);
+    }
+
+    private static bool IsHotbarDragging(AtkUnitBase* unit)
+    {
+        if (!IsHotbarAddon(unit))
             return false;
 
         // Every game hotbar addon derives from AddonActionBarBase.
