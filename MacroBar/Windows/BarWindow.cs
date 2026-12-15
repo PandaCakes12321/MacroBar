@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface;
 using Dalamud.Interface.Textures;
 using Dalamud.Interface.Windowing;
 
@@ -105,6 +106,12 @@ public sealed class BarWindow : Window
                     ImGui.SameLine();
                 this.DrawSlot((row * this.Bar.Columns) + col);
             }
+
+            if (row == 0 && this.Bar.ShowLockButton)
+            {
+                ImGui.SameLine();
+                this.DrawLockButton();
+            }
         }
 
         var windowPos = ImGui.GetWindowPos();
@@ -141,6 +148,49 @@ public sealed class BarWindow : Window
 
         this.Bar.ButtonSize = Math.Clamp(this.Bar.ButtonSize + (io.MouseWheel * 2f), 16f, 128f);
         this.plugin.RequestSave();
+    }
+
+    /// <summary>
+    /// Small padlock beside the first row: toggles "Lock buttons" so slots can't be dragged off or
+    /// around by accident (Shift+drag still works). Closed gold lock = locked, open grey lock = unlocked.
+    /// </summary>
+    private void DrawLockButton()
+    {
+        var height = Math.Clamp(this.Bar.ButtonSize, 16f, 128f);
+        var size = new Vector2(Math.Max(14f, height * 0.45f), height);
+        var min = ImGui.GetCursorScreenPos();
+        var max = min + size;
+
+        var clicked = ImGui.InvisibleButton("##lockbuttons", size);
+        var hovered = ImGui.IsItemHovered();
+        if (clicked && !this.plugin.Drag.Active)
+        {
+            this.Bar.LockButtons = !this.Bar.LockButtons;
+            this.plugin.RequestSave();
+        }
+
+        var locked = this.Bar.LockButtons;
+        var alpha = Math.Clamp(this.Bar.IconOpacity, 0.05f, 1f);
+        var drawList = ImGui.GetWindowDrawList();
+        drawList.AddRectFilled(min, max, ImGui.GetColorU32(new Vector4(0f, 0f, 0f, (hovered ? 0.5f : 0.3f) * alpha)), 4f);
+
+        var color = locked
+            ? new Vector4(1f, 0.8f, 0.25f, alpha)
+            : new Vector4(0.7f, 0.7f, 0.7f, (hovered ? 0.9f : 0.55f) * alpha);
+        var icon = (locked ? FontAwesomeIcon.Lock : FontAwesomeIcon.LockOpen).ToIconString();
+
+        using (Plugin.PluginInterface.UiBuilder.IconFontHandle.Push())
+        {
+            var iconSize = ImGui.CalcTextSize(icon);
+            drawList.AddText(min + ((size - iconSize) / 2f), ImGui.GetColorU32(color), icon);
+        }
+
+        if (hovered)
+        {
+            ImGui.SetTooltip(locked
+                ? "Buttons locked: slots can't be dragged off or moved.\nHold Shift to drag anyway. Click to unlock."
+                : "Buttons unlocked. Click to lock so slots can't be dragged off by accident.");
+        }
     }
 
     private void DrawSlot(int index)

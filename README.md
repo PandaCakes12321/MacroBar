@@ -22,7 +22,7 @@ A Dalamud plugin that adds free-floating, Bartender-style action bars to FFXIV. 
 | A menu | Right-click a slot → **Assign Individual / Shared macro**. |
 
 On a bar, drag one slot onto another to swap them, or drag a slot off the bar into empty space to clear it. Right-click a slot to **Use**, **Clear** or lock it.
-**Lock buttons** stops slots from being dragged around or off the bar by accident. Hold **Shift** to drag anyway.
+**Lock buttons** stops slots from being dragged around or off the bar by accident. Toggle it with the little **padlock** beside each bar (gold and closed = locked). Hold **Shift** to drag anyway. You can hide the padlock in the bar's settings.
 When a bar's position is unlocked, it shows a small header you can grab to move it. Ctrl + mouse wheel over the bar changes the button size.
 
 In the game's "click to pick up / click to drop" drag mode, click the slot to drop.

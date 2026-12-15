@@ -1,6 +1,7 @@
 using System;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.UI;
+using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 using HotbarSlotType = FFXIVClientStructs.FFXIV.Client.UI.Misc.RaptureHotbarModule.HotbarSlotType;
@@ -180,13 +181,10 @@ public sealed unsafe class GameDragWatcher
         if (IsCrossHotbarAddon(src))
             return this.ResolveHotbarDrag(src, [10, 11, 12, 13, 14, 15, 16, 17], type, int2, refIndex);
 
-        // 2) Macro window: Int1 = set (0 Individual / 1 Shared), Int2 = index.
+        // 2) Macro window. The payload does not carry the set; the window's open tab
+        //    (AgentMacro.SelectedMacroSet) does. Int2 is the macro index.
         if (src == "Macro")
-        {
-            if (int1 is 0 or 1 && int2 is >= 0 and < MacroCache.MacrosPerSet)
-                return new DecodeResult(SlotContent.FromMacro(new MacroRef((MacroSet)int1, int2)), -1, -1, "macro set/index");
-            return new DecodeResult(null, -1, -1, "macro: unrecognised payload");
-        }
+            return DecodeMacroWindowDrag(int1, int2, refIndex, "Macro");
 
         // 3) Inventory windows: the only place items are accepted from.
         if (IsInventoryAddon(src))
@@ -215,8 +213,8 @@ public sealed unsafe class GameDragWatcher
         }
 
         // 5) Unknown window: only plain drag types whose label is trusted, never items, never hotbar-style types.
-        if (src.Length == 0 && type == DragDropType.Macro && int1 is 0 or 1 && int2 is >= 0 and < MacroCache.MacrosPerSet)
-            return new DecodeResult(SlotContent.FromMacro(new MacroRef((MacroSet)int1, int2)), -1, -1, "macro set/index (from drag type)");
+        if (src.Length == 0 && type == DragDropType.Macro && IsMacroWindowOpen())
+            return DecodeMacroWindowDrag(int1, int2, refIndex, "macro (from drag type)");
 
         if (MapPlainDragType(type) is { } mapped)
         {
@@ -257,6 +255,44 @@ public sealed unsafe class GameDragWatcher
         }
 
         return new DecodeResult(null, -1, -1, $"{source}: slot {slotId} does not match drag {type}:{int2}, rejected");
+    }
+
+    /// <summary>
+    /// Macro window drag: set = the tab the Macro window has open (Individual / Shared), index = Int2
+    /// (per FFXIVClientStructs: "MacroIndex"), with Int1 / RefIndex as fallbacks. Only a macro that
+    /// exists (non-empty) is accepted.
+    /// </summary>
+    private static DecodeResult DecodeMacroWindowDrag(int int1, int int2, short refIndex, string how)
+    {
+        var agent = AgentMacro.Instance();
+        var macroModule = RaptureMacroModule.Instance();
+        if (agent == null || macroModule == null)
+            return new DecodeResult(null, -1, -1, $"{how}: macro agent not ready");
+
+        var set = agent->SelectedMacroSet;
+        if (set > 1)
+            return new DecodeResult(null, -1, -1, $"{how}: unknown macro set {set}");
+
+        foreach (var index in new[] { int2, int1, (int)refIndex })
+        {
+            if (index is < 0 or >= MacroCache.MacrosPerSet)
+                continue;
+
+            var macro = macroModule->GetMacro(set, (uint)index);
+            if (macro == null || !macro->IsNotEmpty())
+                continue;
+
+            var macroRef = new MacroRef((MacroSet)set, index);
+            return new DecodeResult(SlotContent.FromMacro(macroRef), -1, -1, $"{how}: {macroRef}");
+        }
+
+        return new DecodeResult(null, -1, -1, $"{how}: no macro at set {set}, index {int2}/{int1}/{refIndex}");
+    }
+
+    private static bool IsMacroWindowOpen()
+    {
+        var agent = AgentMacro.Instance();
+        return agent != null && agent->IsAddonShown();
     }
 
     /// <summary>The hotbar slot type a (normalized) hotbar drag type stands for, if known.</summary>

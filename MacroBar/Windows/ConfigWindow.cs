@@ -115,6 +115,7 @@ public sealed class ConfigWindow : Window
         changed |= ImGui.Checkbox("Show names", ref bar.ShowNames);
         ImGui.SameLine();
         changed |= ImGui.Checkbox("Show cooldown seconds", ref bar.ShowCooldownText);
+        changed |= ImGui.Checkbox("Show padlock (lock buttons) beside the bar", ref bar.ShowLockButton);
 
         ImGui.SetNextItemWidth(200f);
         if (ImGui.SliderInt("Rows", ref bar.Rows, 1, BarConfig.MaxRows))

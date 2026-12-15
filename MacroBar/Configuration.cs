@@ -109,6 +109,9 @@ public sealed class BarConfig
     public bool ShowNames;
     public bool ShowCooldownText = true;
 
+    /// <summary>Show the padlock beside the bar that toggles <see cref="LockButtons"/>.</summary>
+    public bool ShowLockButton = true;
+
     public bool HasPosition;
     public float PosX;
     public float PosY;
