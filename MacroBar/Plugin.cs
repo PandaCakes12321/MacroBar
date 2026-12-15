@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Game.Command;
 using Dalamud.Interface.Windowing;
@@ -31,14 +30,10 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private readonly List<(int BarId, int Index)> pendingExecutes = new();
     private readonly List<HotbarRestore> pendingRestores = new();
 
-    /// <summary>Max mouse travel (squared px) between middle press and release that still counts as a click.</summary>
-    private const float MiddleClickSlopSq = 36f;
+    private readonly MiddleClickWatcher middleClick = new();
 
     /// <summary>All bars hidden by middle-click. Session-only, never saved.</summary>
     private bool hiddenByMiddleClick;
-
-    /// <summary>Where the current middle press started, or null when it should be ignored.</summary>
-    private Vector2? middleDownPos;
 
     /// <summary>Set by bar windows while the mouse is over them; read (and reset) on the next frame.</summary>
     private bool barHovered;
@@ -208,23 +203,14 @@ public sealed unsafe class Plugin : IDalamudPlugin
         if (!this.Configuration.MiddleClickToggle || !ClientState.IsLoggedIn)
         {
             this.hiddenByMiddleClick = false;
-            this.middleDownPos = null;
+            this.middleClick.Reset();
             return;
         }
 
-        if (ImGui.IsMouseClicked(ImGuiMouseButton.Middle))
-        {
-            var overOtherUi = !overBar && ImGui.IsWindowHovered(ImGuiHoveredFlags.AnyWindow);
-            this.middleDownPos = overOtherUi ? null : ImGui.GetMousePos();
-        }
-
-        if (this.middleDownPos is { } down && ImGui.IsMouseReleased(ImGuiMouseButton.Middle))
-        {
-            this.middleDownPos = null;
-            var moved = Vector2.DistanceSquared(down, ImGui.GetMousePos()) > MiddleClickSlopSq;
-            if (!moved && !this.Drag.Active && this.GameDrag.ActiveContent == null)
-                this.hiddenByMiddleClick = !this.hiddenByMiddleClick;
-        }
+        // Ignore presses that start over another plugin's window (ImGui wants the mouse but it is not a bar).
+        var clicked = this.middleClick.Poll(() => !overBar && ImGui.GetIO().WantCaptureMouse);
+        if (clicked && !this.Drag.Active && this.GameDrag.ActiveContent == null)
+            this.hiddenByMiddleClick = !this.hiddenByMiddleClick;
     }
 
     private void OnFrameworkUpdate(IFramework framework)
