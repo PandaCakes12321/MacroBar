@@ -258,35 +258,43 @@ public sealed unsafe class GameDragWatcher
     }
 
     /// <summary>
-    /// Macro window drag: set = the tab the Macro window has open (Individual / Shared), index = Int2
-    /// (per FFXIVClientStructs: "MacroIndex"), with Int1 / RefIndex as fallbacks. Only a macro that
-    /// exists (non-empty) is accepted.
+    /// Macro window drag. Int2 is the macro's hotbar id (Individual = index, Shared = 256 + index) and
+    /// RefIndex is the plain index, e.g. Shared #23 arrives as int2=279 ref=23 (seen in game). Int1 is
+    /// something else (not the macro) and is never used. Fallback when Int2 doesn't fit: RefIndex in the
+    /// set the Macro window has open. Only a macro that exists (non-empty) is accepted.
     /// </summary>
     private static DecodeResult DecodeMacroWindowDrag(int int1, int int2, short refIndex, string how)
     {
-        var agent = AgentMacro.Instance();
         var macroModule = RaptureMacroModule.Instance();
-        if (agent == null || macroModule == null)
-            return new DecodeResult(null, -1, -1, $"{how}: macro agent not ready");
+        if (macroModule == null)
+            return new DecodeResult(null, -1, -1, $"{how}: macro module not ready");
 
-        var set = agent->SelectedMacroSet;
-        if (set > 1)
-            return new DecodeResult(null, -1, -1, $"{how}: unknown macro set {set}");
-
-        foreach (var index in new[] { int2, int1, (int)refIndex })
+        MacroRef? candidate = int2 switch
         {
-            if (index is < 0 or >= MacroCache.MacrosPerSet)
-                continue;
+            >= 0 and < MacroCache.MacrosPerSet => new MacroRef(MacroSet.Individual, int2),
+            >= 256 and < 256 + MacroCache.MacrosPerSet => new MacroRef(MacroSet.Shared, int2 - 256),
+            _ => null,
+        };
+        var note = "from int2";
 
-            var macro = macroModule->GetMacro(set, (uint)index);
-            if (macro == null || !macro->IsNotEmpty())
-                continue;
-
-            var macroRef = new MacroRef((MacroSet)set, index);
-            return new DecodeResult(SlotContent.FromMacro(macroRef), -1, -1, $"{how}: {macroRef}");
+        if (candidate is null && refIndex is >= 0 and < MacroCache.MacrosPerSet)
+        {
+            var agent = AgentMacro.Instance();
+            if (agent != null && agent->SelectedMacroSet <= 1)
+            {
+                candidate = new MacroRef((MacroSet)agent->SelectedMacroSet, refIndex);
+                note = "from ref + open tab";
+            }
         }
 
-        return new DecodeResult(null, -1, -1, $"{how}: no macro at set {set}, index {int2}/{int1}/{refIndex}");
+        if (candidate is not { } macroRef)
+            return new DecodeResult(null, -1, -1, $"{how}: unrecognised payload int1={int1} int2={int2} ref={refIndex}");
+
+        var macro = macroModule->GetMacro((uint)macroRef.Set, (uint)macroRef.Index);
+        if (macro == null || !macro->IsNotEmpty())
+            return new DecodeResult(null, -1, -1, $"{how}: {macroRef} is empty ({note})");
+
+        return new DecodeResult(SlotContent.FromMacro(macroRef), -1, -1, $"{how}: {macroRef} ({note})");
     }
 
     private static bool IsMacroWindowOpen()
