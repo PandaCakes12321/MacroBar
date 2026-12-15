@@ -109,6 +109,10 @@ public sealed class BarWindow : Window
 
         var windowPos = ImGui.GetWindowPos();
         this.plugin.Drag.RegisterWindow(windowPos, windowPos + ImGui.GetWindowSize());
+
+        // Lets the middle-click toggle tell "over a bar" apart from "over some other plugin window".
+        if (ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows | ImGuiHoveredFlags.AllowWhenBlockedByActiveItem))
+            this.plugin.NoteBarHovered();
     }
 
     private void TrackPosition()

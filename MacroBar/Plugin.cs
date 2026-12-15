@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
+using Dalamud.Bindings.ImGui;
 using Dalamud.Game.Command;
 using Dalamud.Interface.Windowing;
 using Dalamud.IoC;
@@ -28,6 +30,18 @@ public sealed unsafe class Plugin : IDalamudPlugin
     private readonly List<BarWindow> barWindows = new();
     private readonly List<(int BarId, int Index)> pendingExecutes = new();
     private readonly List<HotbarRestore> pendingRestores = new();
+
+    /// <summary>Max mouse travel (squared px) between middle press and release that still counts as a click.</summary>
+    private const float MiddleClickSlopSq = 36f;
+
+    /// <summary>All bars hidden by middle-click. Session-only, never saved.</summary>
+    private bool hiddenByMiddleClick;
+
+    /// <summary>Where the current middle press started, or null when it should be ignored.</summary>
+    private Vector2? middleDownPos;
+
+    /// <summary>Set by bar windows while the mouse is over them; read (and reset) on the next frame.</summary>
+    private bool barHovered;
 
     private DateTime? saveAt;
     private bool rebuildPending;
@@ -100,6 +114,9 @@ public sealed unsafe class Plugin : IDalamudPlugin
     /// <summary>Ends the game's drag on the next framework tick (click-to-drop mode).</summary>
     public void QueueCancelGameDrag() => this.cancelGameDragPending = true;
 
+    /// <summary>Called by a bar window each frame the mouse is over it.</summary>
+    public void NoteBarHovered() => this.barHovered = true;
+
     public BarConfig AddBar()
     {
         var bar = this.Configuration.AddBar();
@@ -166,12 +183,48 @@ public sealed unsafe class Plugin : IDalamudPlugin
             this.RebuildBarWindows();
         }
 
+        // Dalamud hides all plugin UI in GPose unless this is set.
+        PluginInterface.UiBuilder.DisableGposeUiHide = this.Configuration.ShowInGpose;
+
+        this.HandleMiddleClickToggle();
+
         var loggedIn = ClientState.IsLoggedIn;
         foreach (var window in this.barWindows)
-            window.IsOpen = loggedIn && window.Bar.Visible;
+            window.IsOpen = loggedIn && window.Bar.Visible && !this.hiddenByMiddleClick;
 
         this.windowSystem.Draw();
         this.Drag.EndFrame();
+    }
+
+    /// <summary>
+    /// A middle click (press and release without moving) anywhere hides or shows all bars.
+    /// Clicks on other ImGui windows (settings, other plugins) are ignored; middle-drags are ignored too.
+    /// </summary>
+    private void HandleMiddleClickToggle()
+    {
+        var overBar = this.barHovered;
+        this.barHovered = false;
+
+        if (!this.Configuration.MiddleClickToggle || !ClientState.IsLoggedIn)
+        {
+            this.hiddenByMiddleClick = false;
+            this.middleDownPos = null;
+            return;
+        }
+
+        if (ImGui.IsMouseClicked(ImGuiMouseButton.Middle))
+        {
+            var overOtherUi = !overBar && ImGui.IsWindowHovered(ImGuiHoveredFlags.AnyWindow);
+            this.middleDownPos = overOtherUi ? null : ImGui.GetMousePos();
+        }
+
+        if (this.middleDownPos is { } down && ImGui.IsMouseReleased(ImGuiMouseButton.Middle))
+        {
+            this.middleDownPos = null;
+            var moved = Vector2.DistanceSquared(down, ImGui.GetMousePos()) > MiddleClickSlopSq;
+            if (!moved && !this.Drag.Active && this.GameDrag.ActiveContent == null)
+                this.hiddenByMiddleClick = !this.hiddenByMiddleClick;
+        }
     }
 
     private void OnFrameworkUpdate(IFramework framework)
@@ -263,6 +316,13 @@ public sealed unsafe class Plugin : IDalamudPlugin
 
             case "toggle":
             {
+                // Bars hidden by middle-click come back first.
+                if (this.hiddenByMiddleClick)
+                {
+                    this.hiddenByMiddleClick = false;
+                    break;
+                }
+
                 var showAll = this.Configuration.Bars.Any(b => !b.Visible);
                 foreach (var bar in this.Configuration.Bars)
                     bar.Visible = showAll;

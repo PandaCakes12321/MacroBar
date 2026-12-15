@@ -50,7 +50,12 @@ Dropping a game hotbar slot on empty space normally removes it from that hotbar.
 | --- | --- |
 | `/macrobar` | Open or close the settings window |
 | `/macrobar lock` | Lock or unlock the position of every bar |
-| `/macrobar toggle` | Show or hide every bar |
+| `/macrobar toggle` | Show or hide every bar (brings back bars hidden with middle-click first) |
+
+## Hiding and Group Pose
+
+- **Middle-click** anywhere (a click, not a drag) hides all bars; the next middle-click shows them again. Clicks on other plugin windows are ignored. This is session-only and can be turned off in settings ("Middle-click to hide / show all bars").
+- Bars stay visible in **Group Pose** by default. Turn off "Show bars in Group Pose" in settings to let Dalamud hide them there.
 
 ## Building
 

@@ -271,6 +271,16 @@ public sealed class ConfigWindow : Window
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("The game removes a hotbar slot that is dropped outside its hotbars. With this on, MacroBar puts it back (copy instead of move).");
 
+        ImGui.Separator();
+
+        if (ImGui.Checkbox("Show bars in Group Pose", ref this.Config.ShowInGpose))
+            this.plugin.RequestSave();
+
+        if (ImGui.Checkbox("Middle-click to hide / show all bars", ref this.Config.MiddleClickToggle))
+            this.plugin.RequestSave();
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("A middle-click anywhere on screen hides all bars; the next one brings them back.\nClicks on other plugin windows and middle-drags are ignored. /macrobar toggle also brings them back.");
+
         ImGui.TextWrapped(
             "Drag an action from Actions & Traits, a macro from the Macro window, a slot from a game hotbar, " +
             "an item, emote, mount, gear set... and release it over a bar slot. " +

@@ -254,6 +254,12 @@ public sealed class Configuration : IPluginConfiguration
     /// </summary>
     public bool KeepGameHotbarSlot = true;
 
+    /// <summary>Keep bars on screen in Group Pose (Dalamud hides plugin UI there by default).</summary>
+    public bool ShowInGpose = true;
+
+    /// <summary>A middle-click anywhere (outside other plugin windows) hides or shows all bars.</summary>
+    public bool MiddleClickToggle = true;
+
     public BarConfig AddBar()
     {
         var bar = new BarConfig
